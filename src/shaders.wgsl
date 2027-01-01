@@ -107,7 +107,15 @@ fn refract_offset(slope: f32, eta: f32) -> f32 {
 }
 
 fn sample_at(px: vec2f) -> vec3f {
-    return textureSampleLevel(backdrop, tex_sampler, clamp(px * u.res.zw, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
+    var uv = px * u.res.zw;
+    if (u.misc.w > 0.5) {
+        // backdrop is a capture of the real screen: lens_c.xy = window screen pos,
+        // lens_c.zw = capture origin on screen. Refraction stays registered to
+        // the desktop even while the window is being dragged.
+        let tex_sz = vec2f(textureDimensions(backdrop));
+        uv = (u.lens_c.xy + px - u.lens_c.zw) / tex_sz;
+    }
+    return textureSampleLevel(backdrop, tex_sampler, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
 }
 
 fn frosted(px: vec2f, sigma: f32, sharp: vec3f) -> vec3f {
@@ -200,7 +208,8 @@ fn glass_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     if (coverage <= 0.0) {
         return vec4f(0.0);
     }
-    let col = glass(px, centre, half, u.corner.x, 1.0, vec3f(0.0));
-    // glass() already mixed over black by coverage; output premultiplied
+    // Blend edge pixels toward the backdrop itself (not black): no dark fringe
+    // where the surface alpha is opaque and the window region does the clipping.
+    let col = glass(px, centre, half, u.corner.x, 1.0, sample_at(px));
     return vec4f(col, coverage);
 }

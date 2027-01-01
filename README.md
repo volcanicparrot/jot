@@ -3,8 +3,12 @@
 A small Rust/wgpu app where **the OS window itself is the Liquid Glass shape**:
 G2 squircle corners cut into the window silhouette, real bevel refraction
 (Snell's law) along the window's own edges, per-channel dispersion, frost,
-and directional rim light over an animated backdrop. The window is
-undecorated — drag the glass body to move it, `Esc` quits.
+and directional rim light. The backdrop is your **actual screen**: the app
+hides itself, captures the screen region under the window (GDI BitBlt), and
+shows again — re-captured whenever the window settles after a move, with
+screen-space UVs so refraction stays registered to the desktop while you
+drag. Until the first capture lands, a procedural backdrop is used. The
+window is undecorated — drag the glass body to move it, `Esc` quits.
 
 Optical model ported from [al1h3n/liquid-rust](https://github.com/al1h3n/liquid-rust)
 and its [shader-math reference](https://github.com/al1h3n/apple-skills/blob/main/skills/liquid-glass/references/shader-math.md),
@@ -58,8 +62,13 @@ frost 4.5pt, luminance-compressed face · Tinted = Regular + stained-glass tint
 
 Window shape: this iGPU's DX12/GL surfaces only offer opaque alpha, so on
 Windows the squircle silhouette is applied as a Win32 polygon region
-(`SetWindowRgn`, sampled along the same superellipse, reapplied on resize);
-the shader additionally outputs coverage so `--shot` renders show the shape.
+(`SetWindowRgn`, 128 samples per corner along the same superellipse,
+reapplied on resize; region edges are aliased, the shader's edge blend
+toward the backdrop hides most of it). The shader additionally outputs
+coverage so `--shot` renders show the shape.
+Screen capture: hide → 120ms DWM settle → BitBlt → show, throttled to when
+the window has moved; the captured region is expanded 96px past the window
+and sampled in screen space, so dragging doesn't smear the refraction.
 
 Layout: `src/main.rs` (winit/wgpu host, material presets, window region),
 `src/shaders.wgsl` (backdrop, squircle SDF, bevel optics, rim light).
