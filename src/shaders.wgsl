@@ -186,17 +186,21 @@ fn glass(px: vec2f, centre: vec2f, half: vec2f, extent: f32, depth_mul: f32, ove
     return mix(over, col, coverage);
 }
 
+// The window itself is the glass shape: half-size = half the surface, so the
+// bevel + squircle corners sit exactly on the window's own edges. Outside the
+// shape the output is fully transparent (premultiplied) and the desktop shows
+// through the corner cutouts.
 @fragment
 fn glass_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let px = pos.xy;
-    var col = sample_at(px);
-
-    // drop shadow outside the panel: offset SDF, soft falloff (reference §8, simplified erf)
-    let ps = sdg_squircle(px - u.panel_c.xy - vec2f(0.0, 6.0), u.panel_c.zw, u.corner.x, u.corner.y);
-    let sh = (1.0 - smoothstep(0.0, 26.0, ps.x)) * u.light.w;
-    col *= 1.0 - sh * 0.45;
-
-    col = glass(px, u.panel_c.xy, u.panel_c.zw, u.corner.x, 1.0, col);
-    col = glass(px, u.lens_c.xy, u.lens_c.zw, u.corner.z, 1.9, col);
-    return vec4f(col, 1.0);
+    let centre = u.res.xy * 0.5;
+    let half = u.res.xy * 0.5;
+    let sdg = sdg_squircle(px - centre, half, u.corner.x, u.corner.y);
+    let coverage = clamp(0.5 - sdg.x, 0.0, 1.0);
+    if (coverage <= 0.0) {
+        return vec4f(0.0);
+    }
+    let col = glass(px, centre, half, u.corner.x, 1.0, vec3f(0.0));
+    // glass() already mixed over black by coverage; output premultiplied
+    return vec4f(col, coverage);
 }

@@ -1,5 +1,6 @@
-//! jot — a small window whose centrepiece is an Apple-style Liquid Glass pane
-//! with G2 (superellipse / squircle) corners.
+//! jot — the OS window itself is an Apple-style Liquid Glass shape with G2
+//! (superellipse / squircle) corners: transparent corner cutouts, and the
+//! glass bevel bending the backdrop along the window's own edges.
 //!
 //! Optics ported from `al1h3n/liquid-rust` (wgpu, calibrated against Apple's
 //! iOS 26/27 Figma kit): Snell refraction through a squircle bevel (eta = 1.5),
@@ -8,8 +9,8 @@
 //! dispersion only in the bevel, no blur pyramid).
 //!
 //! Keys: `1` Clear · `2` Regular · `3` Tinted · `L` rotate light · `Space` pause
-//! backdrop motion · `Esc` quit. Move the mouse: the small lens follows and
-//! bends the backdrop (and the pane's rim) as it passes.
+//! backdrop motion · `Esc` quit. Drag the glass body to move the window; the
+//! light follows your cursor.
 //!
 //! Verify headless: `cargo run --release -- --shot out.ppm`
 
@@ -128,10 +129,8 @@ struct App {
     material: Material,
     target: Material,
     preset_name: &'static str,
-    cursor: [f32; 2], // physical px
-    lens: [f32; 2],   // physical px, smoothed
-    lens_init: bool,
-    light_angle: f32,
+    cursor: [f32; 2], // physical px; the light follows it
+    light_angle: f32, // manual offset added by the L key
     paused: bool,
     time: f32,
     last: Instant,
@@ -139,6 +138,7 @@ struct App {
     fps_clock: Instant,
     size: (u32, u32),
     scale: f32,
+    region_size: (u32, u32),
 }
 
 type Pipes = (
@@ -325,22 +325,20 @@ fn content_texture(
 fn build_uniforms(app: &App, w: u32, h: u32, scale: f32) -> Uniforms {
     let (w, h) = (w as f32, h as f32);
     let m = &app.material;
-    let panel_half = [
-        (w * 0.5 - 30.0 * scale).max(1.0),
-        (h * 0.5 - 30.0 * scale).max(1.0),
-    ];
-    let lens_half = [110.0 * scale, 40.0 * scale];
-    let panel_extent = 36.0 * CORNER_EXTENT_MUL * scale;
-    let lens_extent = (30.0 * CORNER_EXTENT_MUL * scale).min(lens_half[1] * 0.95);
+    // The glass shape IS the window: half-extents reach the surface edges.
+    let panel_half = [w * 0.5, h * 0.5];
+    let panel_extent = 42.0 * CORNER_EXTENT_MUL * scale;
+    // Light direction points from window centre toward the cursor (+ L offset).
+    let light_ang = (app.cursor[0] - w * 0.5).atan2(-(app.cursor[1] - h * 0.5)) + app.light_angle;
     Uniforms {
         res: [w, h, 1.0 / w, 1.0 / h],
         panel_c: [w * 0.5, h * 0.5, panel_half[0], panel_half[1]],
         params: [m.depth_pt * scale, m.profile_n, m.refraction, m.dispersion],
         tone: [m.frost_pt * scale, m.lift, m.white, m.lum_mix],
         tint: [0.22, 0.42, 1.0, m.tint_amount],
-        light: [app.light_angle, 1.0, 0.20, 1.0],
-        corner: [panel_extent, CORNER_N, lens_extent, 0.0],
-        lens_c: [app.lens[0], app.lens[1], lens_half[0], lens_half[1]],
+        light: [light_ang, 1.0, 0.20, 1.0],
+        corner: [panel_extent, CORNER_N, 0.0, 0.0],
+        lens_c: [0.0, 0.0, 0.0, 0.0],
         misc: [app.time, 1.06, 1.0, 0.0],
     }
 }
@@ -404,17 +402,24 @@ impl App {
         if !self.paused {
             self.time += dt;
         }
-        // material morph + lens smoothing: frame-rate independent exponentials
+        // material morph: frame-rate independent exponential
         self.material
             .lerp_towards(&self.target, 1.0 - (-dt * 10.0).exp());
-        if !self.lens_init {
-            self.lens = self.cursor;
-            self.lens_init = true;
-        }
-        let k = 1.0 - (-dt * 16.0).exp();
-        self.lens[0] += (self.cursor[0] - self.lens[0]) * k;
-        self.lens[1] += (self.cursor[1] - self.lens[1]) * k;
 
+        // Self-heal the Win32 region: DWM resizes this window several times during
+        // creation, sometimes without a matching Resized event reaching us.
+        if let Some(gpu) = &self.gpu {
+            let sz = gpu.window.inner_size();
+            if (sz.width, sz.height) != self.region_size {
+                self.region_size = (sz.width, sz.height);
+                apply_squircle_region(
+                    &gpu.window,
+                    sz.width,
+                    sz.height,
+                    42.0 * CORNER_EXTENT_MUL * self.scale,
+                );
+            }
+        }
         let u = build_uniforms(self, self.size.0, self.size.1, self.scale);
         let Some(gpu) = &mut self.gpu else { return };
         let frame = match gpu.surface.get_current_texture() {
@@ -480,9 +485,71 @@ impl App {
     }
 }
 
+/// Clip the OS window to the squircle silhouette with a Win32 polygon region
+/// sampled along the superellipse corners (same extent/exponent as the shader).
+#[cfg(windows)]
+fn apply_squircle_region(window: &Window, w: u32, h: u32, extent: f32) {
+    use winit::raw_window_handle::HasWindowHandle;
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let winit::raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    let (w, h) = (w as f32, h as f32);
+    let e = extent.min(w.min(h) * 0.49);
+    let n = CORNER_N;
+    let mut pts: Vec<windows_sys::Win32::Foundation::POINT> = Vec::with_capacity(128);
+    let mut push = |x: f32, y: f32| {
+        pts.push(windows_sys::Win32::Foundation::POINT {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        })
+    };
+    // Clockwise perimeter walk (y down): top edge, then TR/BR/BL/TL superellipse
+    // arcs (centre, quadrant signs, theta direction) joined by straight edges.
+    push(e, 0.0);
+    push(w - e, 0.0);
+    let corners: [((f32, f32), f32, f32, bool); 4] = [
+        ((w - e, e), 1.0, -1.0, false),
+        ((w - e, h - e), 1.0, 1.0, true),
+        ((e, h - e), -1.0, 1.0, false),
+        ((e, e), -1.0, -1.0, true),
+    ];
+    for (i, &((cx, cy), sx, sy, forward)) in corners.iter().enumerate() {
+        for s in 0..=20 {
+            let t = s as f32 / 20.0;
+            let a = if forward { t } else { 1.0 - t } * std::f32::consts::FRAC_PI_2;
+            push(
+                cx + sx * e * a.cos().abs().powf(2.0 / n),
+                cy + sy * e * a.sin().abs().powf(2.0 / n),
+            );
+        }
+        match i {
+            0 => push(w, h - e),
+            1 => push(e, h),
+            2 => push(0.0, e),
+            _ => {}
+        }
+    }
+    use windows_sys::Win32::Graphics::Gdi::{CreatePolygonRgn, SetWindowRgn, WINDING};
+    unsafe {
+        let rgn = CreatePolygonRgn(pts.as_ptr(), pts.len() as i32, WINDING);
+        if rgn != 0 {
+            SetWindowRgn(hwnd, rgn, 1);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_squircle_region(_window: &Window, _w: u32, _h: u32, _extent: f32) {}
+
 fn init_gpu(window: Arc<Window>) -> Gpu {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    // Intel UHD 630 + Vulkan crashes in request_device on this machine; DX12 is stable.
+    // Intel UHD 630: Vulkan crashes in request_device here. DX12 surface alpha is
+    // Opaque-only on this driver, so the squircle window shape is applied as a
+    // Win32 region instead (see apply_squircle_region).
     #[cfg(windows)]
     {
         desc.backends = wgpu::Backends::DX12;
@@ -504,6 +571,7 @@ fn init_gpu(window: Arc<Window>) -> Gpu {
         .expect("surface config");
     config.format = config.format.add_srgb_suffix();
     config.present_mode = wgpu::PresentMode::AutoVsync;
+    config.alpha_mode = wgpu::CompositeAlphaMode::Auto;
     surface.configure(&device, &config);
 
     let (backdrop_pipe, glass_pipe, bgl, pl_layout) = make_pipelines(&device, config.format);
@@ -550,13 +618,20 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("jot — Liquid Glass")
-            .with_inner_size(LogicalSize::new(820.0, 560.0));
+            .with_inner_size(LogicalSize::new(820.0, 560.0))
+            .with_transparent(true)
+            .with_decorations(false);
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         let size = window.inner_size();
         self.size = (size.width.max(1), size.height.max(1));
         self.scale = window.scale_factor() as f32;
         self.cursor = [size.width as f32 * 0.5, size.height as f32 * 0.62];
-        self.lens = self.cursor;
+        apply_squircle_region(
+            &window,
+            size.width,
+            size.height,
+            42.0 * CORNER_EXTENT_MUL * self.scale,
+        );
         self.gpu = Some(init_gpu(window.clone()));
         self.last = Instant::now();
         window.request_redraw();
@@ -575,6 +650,16 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x as f32, position.y as f32];
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => {
+                // undecorated window: drag by its glass body
+                if let Some(gpu) = &self.gpu {
+                    let _ = gpu.window.drag_window();
+                }
+            }
             WindowEvent::Resized(size) => {
                 self.size = (size.width.max(1), size.height.max(1));
                 if let Some(gpu) = &mut self.gpu {
@@ -582,6 +667,12 @@ impl ApplicationHandler for App {
                     gpu.config.width = size.width.max(1);
                     gpu.config.height = size.height.max(1);
                     gpu.surface.configure(&gpu.device, &gpu.config);
+                    apply_squircle_region(
+                        &gpu.window,
+                        size.width,
+                        size.height,
+                        42.0 * CORNER_EXTENT_MUL * self.scale,
+                    );
                     gpu.content = content_texture(
                         &gpu.device,
                         gpu.config.width,
@@ -667,8 +758,6 @@ fn screenshot(path: &str) {
         target: CLEAR,
         preset_name: "Clear",
         cursor: [w as f32 * 0.62, h as f32 * 0.45],
-        lens: [w as f32 * 0.62, h as f32 * 0.45],
-        lens_init: true,
         light_angle: -0.6,
         paused: false,
         time: 1.25,
@@ -676,6 +765,7 @@ fn screenshot(path: &str) {
         frames: 0,
         fps_clock: Instant::now(),
         size: (w, h),
+        region_size: (0, 0),
         scale,
     };
     let u = build_uniforms(&app, w, h, scale);
@@ -735,7 +825,12 @@ fn screenshot(path: &str) {
     for y in 0..h as usize {
         let row = &data[y * aligned..y * aligned + row_bytes];
         for px in row.chunks_exact(4) {
-            ppm.extend_from_slice(&px[..3]);
+            // premultiplied output: composite over magenta so transparency is visible
+            let a = px[3] as u32;
+            let inv = 255 - a;
+            ppm.push(((px[0] as u32 * 255 + inv * 255) / 255) as u8);
+            ppm.push(((px[1] as u32 * 255) / 255) as u8);
+            ppm.push(((px[2] as u32 * 255 + inv * 255) / 255) as u8);
         }
     }
     std::fs::write(path, ppm).expect("write ppm");
@@ -749,15 +844,13 @@ fn main() {
         screenshot(path);
         return;
     }
-    println!("jot — Liquid Glass. Keys: 1 Clear · 2 Regular · 3 Tinted · L light · Space pause · Esc quit. Move the mouse to move the lens.");
+    println!("jot — Liquid Glass window. Drag to move. Keys: 1 Clear · 2 Regular · 3 Tinted · L light · Space pause · Esc quit. The light follows your cursor.");
     let mut app = App {
         gpu: None,
         material: CLEAR,
         target: CLEAR,
         preset_name: "Clear",
         cursor: [410.0, 340.0],
-        lens: [410.0, 340.0],
-        lens_init: false,
         light_angle: -0.6,
         paused: false,
         time: 0.0,
@@ -765,6 +858,7 @@ fn main() {
         frames: 0,
         fps_clock: Instant::now(),
         size: (820, 560),
+        region_size: (0, 0),
         scale: 1.0,
     };
     EventLoop::new()

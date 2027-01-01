@@ -618,6 +618,7 @@ dependencies = [
  "bytemuck",
  "pollster",
  "wgpu",
+ "windows-sys 0.52.0",
  "winit",
 ]
 

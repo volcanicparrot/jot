@@ -1,8 +1,10 @@
 # jot — Liquid Glass window
 
-A small Rust/wgpu window with an Apple-style **Liquid Glass** pane: G2 squircle
-corners, real bevel refraction (Snell's law), per-channel dispersion, frost,
-and directional rim light over an animated backdrop.
+A small Rust/wgpu app where **the OS window itself is the Liquid Glass shape**:
+G2 squircle corners cut into the window silhouette, real bevel refraction
+(Snell's law) along the window's own edges, per-channel dispersion, frost,
+and directional rim light over an animated backdrop. The window is
+undecorated — drag the glass body to move it, `Esc` quits.
 
 Optical model ported from [al1h3n/liquid-rust](https://github.com/al1h3n/liquid-rust)
 and its [shader-math reference](https://github.com/al1h3n/apple-skills/blob/main/skills/liquid-glass/references/shader-math.md),
@@ -43,17 +45,23 @@ cargo run --release -- --shot out.ppm   # headless render, for eyeballing
 | Key | Action |
 |---|---|
 | `1` / `2` / `3` | Clear / Regular / Tinted material (morphs smoothly) |
-| mouse | move the small lens — watch the backdrop bend through it |
-| `L` | rotate the light 45° |
+| mouse | the light follows your cursor around the window centre |
+| drag | move the window by its glass body |
+| `L` | rotate the light 45° (added to the cursor direction) |
 | `Space` | pause backdrop motion |
 | `Esc` | quit |
 
-Presets (kit values): Clear = profile n 2, depth 16pt, refraction 0.70,
-frost 3pt, lift 0.063 · Regular = n 4, depth 20pt, refraction 0.55,
-frost 7pt, luminance-compressed face · Tinted = Regular + stained-glass tint
+Presets (kit values): Clear = profile n 2, depth 26pt, refraction 0.85,
+frost 1.2pt, lift 0.063 · Regular = n 4, depth 22pt, refraction 0.65,
+frost 4.5pt, luminance-compressed face · Tinted = Regular + stained-glass tint
 (never a solid fill).
 
-Layout: `src/main.rs` (winit/wgpu host, material presets, lens smoothing),
+Window shape: this iGPU's DX12/GL surfaces only offer opaque alpha, so on
+Windows the squircle silhouette is applied as a Win32 polygon region
+(`SetWindowRgn`, sampled along the same superellipse, reapplied on resize);
+the shader additionally outputs coverage so `--shot` renders show the shape.
+
+Layout: `src/main.rs` (winit/wgpu host, material presets, window region),
 `src/shaders.wgsl` (backdrop, squircle SDF, bevel optics, rim light).
 Pinned on purpose: `wgpu =30.0.1` (the version liquid-rust targets),
 `winit =0.30.13`.

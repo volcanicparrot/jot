@@ -11,6 +11,9 @@ winit = "=0.30.13"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.52.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+
 [profile.release]
 lto = true
 codegen-units = 1
