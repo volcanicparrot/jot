@@ -1,0 +1,18 @@
+[package]
+name = "jot"
+version = "0.1.0"
+edition = "2021"
+description = "Apple-style Liquid Glass window: G2 squircle corners, Snell refraction, dispersion, frost — wgpu/WGSL, single crate"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+wgpu = { version = "=30.0.1", default-features = false, features = ["wgsl", "dx12", "vulkan", "gles", "metal"] }
+winit = "=0.30.13"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true
